@@ -4,6 +4,8 @@
 """
 
 import os
+import secrets
+import warnings
 from dotenv import load_dotenv
 
 # 加载项目根目录的 .env 文件
@@ -17,12 +19,35 @@ else:
     load_dotenv(override=True)
 
 
+def _resolve_secret_key() -> str:
+    key = os.environ.get('SECRET_KEY')
+    if key and key not in ('mirofish-secret-key', 'change-me-in-production'):
+        return key
+    warnings.warn(
+        "SECRET_KEY not set — generating ephemeral key. Set SECRET_KEY in .env for production.",
+        RuntimeWarning,
+        stacklevel=2,
+    )
+    return secrets.token_hex(32)
+
+
 class Config:
     """Flask配置类"""
-    
+
     # Flask配置
-    SECRET_KEY = os.environ.get('SECRET_KEY', 'mirofish-secret-key')
-    DEBUG = os.environ.get('FLASK_DEBUG', 'True').lower() == 'true'
+    SECRET_KEY = _resolve_secret_key()
+    DEBUG = os.environ.get('FLASK_DEBUG', 'False').lower() == 'true'
+
+    # CORS — comma-separated origins
+    CORS_ORIGINS = [
+        o.strip() for o in os.environ.get(
+            'CORS_ORIGINS',
+            'http://localhost:5173,http://localhost:3000'
+        ).split(',') if o.strip()
+    ]
+
+    # Rate limiting
+    RATELIMIT_DEFAULT = os.environ.get('RATE_LIMIT_DEFAULT', '200 per hour;50 per minute')
     
     # JSON配置 - 禁用ASCII转义，让中文直接显示（而不是 \uXXXX 格式）
     JSON_AS_ASCII = False

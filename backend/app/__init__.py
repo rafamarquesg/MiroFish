@@ -9,11 +9,33 @@ import warnings
 # 需要在所有其他导入之前设置
 warnings.filterwarnings("ignore", message=".*resource_tracker.*")
 
-from flask import Flask, request
+from flask import Flask, jsonify, request
 from flask_cors import CORS
+
+try:
+    from flask_limiter import Limiter
+    from flask_limiter.util import get_remote_address
+    LIMITER_AVAILABLE = True
+except ImportError:
+    LIMITER_AVAILABLE = False
 
 from .config import Config
 from .utils.logger import setup_logger, get_logger
+
+
+# Exported limiter (may be a no-op if flask-limiter is unavailable)
+if LIMITER_AVAILABLE:
+    limiter = Limiter(key_func=get_remote_address)
+else:
+    class _NoopLimiter:
+        def limit(self, *_a, **_kw):
+            def deco(f):
+                return f
+            return deco
+
+        def init_app(self, app):
+            pass
+    limiter = _NoopLimiter()
 
 
 def create_app(config_class=Config):
@@ -39,8 +61,18 @@ def create_app(config_class=Config):
         logger.info("MiroFish Backend 启动中...")
         logger.info("=" * 50)
     
-    # 启用CORS
-    CORS(app, resources={r"/api/*": {"origins": "*"}})
+    # 启用CORS — 限制来源（通过 CORS_ORIGINS 环境变量配置）
+    CORS(
+        app,
+        resources={r"/api/*": {"origins": app.config.get('CORS_ORIGINS', [])}},
+        supports_credentials=True,
+    )
+
+    # Rate limiting
+    if LIMITER_AVAILABLE:
+        limiter.init_app(app)
+        if should_log_startup:
+            logger.info(f"Rate limiting enabled: {app.config.get('RATELIMIT_DEFAULT')}")
     
     # 注册模拟进程清理函数（确保服务器关闭时终止所有模拟进程）
     from .services.simulation_runner import SimulationRunner
@@ -48,19 +80,29 @@ def create_app(config_class=Config):
     if should_log_startup:
         logger.info("已注册模拟进程清理函数")
     
-    # 请求日志中间件
+    # 请求日志中间件 — 不记录请求体以避免敏感数据泄露
     @app.before_request
     def log_request():
-        logger = get_logger('mirofish.request')
-        logger.debug(f"请求: {request.method} {request.path}")
-        if request.content_type and 'json' in request.content_type:
-            logger.debug(f"请求体: {request.get_json(silent=True)}")
-    
+        get_logger('mirofish.request').debug(f"{request.method} {request.path}")
+
     @app.after_request
     def log_response(response):
-        logger = get_logger('mirofish.request')
-        logger.debug(f"响应: {response.status_code}")
+        get_logger('mirofish.request').debug(f"→ {response.status_code}")
         return response
+
+    # 统一错误处理 — 避免泄露 traceback 给客户端
+    @app.errorhandler(404)
+    def not_found(_e):
+        return jsonify({'error': 'Not found'}), 404
+
+    @app.errorhandler(429)
+    def rate_limited(_e):
+        return jsonify({'error': 'Rate limit exceeded'}), 429
+
+    @app.errorhandler(500)
+    def server_error(e):
+        app.logger.exception("Internal server error")
+        return jsonify({'error': 'Internal server error'}), 500
     
     # 注册蓝图
     from .api import graph_bp, simulation_bp, report_bp

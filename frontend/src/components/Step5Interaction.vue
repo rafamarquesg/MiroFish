@@ -411,6 +411,7 @@
 </template>
 
 <script setup>
+import DOMPurify from 'dompurify'
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { chatWithReport, getReport, getAgentLog } from '../api/report'
@@ -638,7 +639,7 @@ const renderMarkdown = (content) => {
   }
   html = tokens.join('')
 
-  return html
+  return DOMPurify.sanitize(html, {USE_PROFILES: {html: true}})
 }
 
 // Chat Methods

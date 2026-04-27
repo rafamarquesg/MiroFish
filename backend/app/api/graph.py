@@ -9,6 +9,7 @@ import threading
 from flask import request, jsonify
 
 from . import graph_bp
+from .. import limiter
 from ..config import Config
 from ..services.ontology_generator import OntologyGenerator
 from ..services.graph_builder import GraphBuilderService
@@ -57,7 +58,7 @@ def list_projects():
     """
     列出所有项目
     """
-    limit = request.args.get('limit', 50, type=int)
+    limit = min(max(request.args.get('limit', 50, type=int) or 50, 1), 500)
     projects = ProjectManager.list_projects(limit=limit)
     
     return jsonify({
@@ -120,6 +121,7 @@ def reset_project(project_id: str):
 # ============== 接口1：上传文件并生成本体 ==============
 
 @graph_bp.route('/ontology/generate', methods=['POST'])
+@limiter.limit("30 per hour")
 def generate_ontology():
     """
     接口1：上传文件，分析生成本体定义
@@ -250,14 +252,13 @@ def generate_ontology():
     except Exception as e:
         return jsonify({
             "success": False,
-            "error": str(e),
-            "traceback": traceback.format_exc()
-        }), 500
+            "error": str(e)        }), 500
 
 
 # ============== 接口2：构建图谱 ==============
 
 @graph_bp.route('/build', methods=['POST'])
+@limiter.limit("15 per hour")
 def build_graph():
     """
     接口2：根据project_id构建图谱
@@ -524,9 +525,7 @@ def build_graph():
     except Exception as e:
         return jsonify({
             "success": False,
-            "error": str(e),
-            "traceback": traceback.format_exc()
-        }), 500
+            "error": str(e)        }), 500
 
 
 # ============== 任务查询接口 ==============
@@ -589,9 +588,7 @@ def get_graph_data(graph_id: str):
     except Exception as e:
         return jsonify({
             "success": False,
-            "error": str(e),
-            "traceback": traceback.format_exc()
-        }), 500
+            "error": str(e)        }), 500
 
 
 @graph_bp.route('/delete/<graph_id>', methods=['DELETE'])
@@ -617,6 +614,4 @@ def delete_graph(graph_id: str):
     except Exception as e:
         return jsonify({
             "success": False,
-            "error": str(e),
-            "traceback": traceback.format_exc()
-        }), 500
+            "error": str(e)        }), 500

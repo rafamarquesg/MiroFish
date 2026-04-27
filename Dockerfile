@@ -1,29 +1,46 @@
-FROM python:3.11
+# ===== Stage 1: Frontend build =====
+FROM node:20-alpine AS frontend-builder
+WORKDIR /build
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
 
-# 安装 Node.js （满足 >=18）及必要工具
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends nodejs npm \
-  && rm -rf /var/lib/apt/lists/*
+# ===== Stage 2: Python runtime =====
+FROM python:3.11-slim AS runtime
 
-# 从 uv 官方镜像复制 uv
-COPY --from=ghcr.io/astral-sh/uv:0.9.26 /uv /uvx /bin/
+# Non-root user
+RUN useradd --create-home --uid 1000 mirofish
 
 WORKDIR /app
 
-# 先复制依赖描述文件以利用缓存
-COPY package.json package-lock.json ./
-COPY frontend/package.json frontend/package-lock.json ./frontend/
-COPY backend/pyproject.toml backend/uv.lock ./backend/
+# System deps
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends curl \
+  && rm -rf /var/lib/apt/lists/*
 
-# 安装依赖（Node + Python）
-RUN npm ci \
-  && npm ci --prefix frontend \
-  && cd backend && uv sync --frozen
+# Python deps
+COPY backend/requirements.txt ./backend/requirements.txt
+RUN pip install --no-cache-dir -r backend/requirements.txt
 
-# 复制项目源码
-COPY . .
+# App code
+COPY backend/ ./backend/
+COPY --from=frontend-builder /build/dist ./frontend/dist
 
-EXPOSE 3000 5001
+RUN mkdir -p backend/uploads && chown -R mirofish:mirofish /app
+USER mirofish
 
-# 同时启动前后端（开发模式）
-CMD ["npm", "run", "dev"]
+EXPOSE 5001
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD curl -fsS http://localhost:5001/health || exit 1
+
+ENV FLASK_DEBUG=False \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1
+
+# Gunicorn production server
+CMD ["gunicorn", "--chdir", "backend", "--bind", "0.0.0.0:5001", \
+     "--workers", "4", "--timeout", "120", \
+     "--access-logfile", "-", "--error-logfile", "-", \
+     "run:app"]
